@@ -210,3 +210,8 @@ console.log('falls ok')
   f.toggleFold(); run(f, {}, 20); assert(f.fold === 0 && f.wings < .1 && f.speed < top - 20, 'spread by hand while fast, and slower for it'); f.toggleFold(); run(f, {}, 20); assert(f.fold === undefined && f.wings > .9, 'back to sweeping by itself, all the way')
   assert(by(46, true).speed > by(46).speed + 15, 'swept is faster'); { const l = [false, true].map(hand => { const f = new Flight(JETS[62]); f.pos.y = 3000; f.vel.set(0, 0, -200); f.throttle = 0; if (hand) f.toggleFold(); run(f, {}, 4); return f.vel.length() }); assert(l[1] < l[0] - 15, `the tail brakes ${l}`) }; assert(!new Flight(JETS[0]).toggleFold()); f.reset(new Vector3(0, 900, 0), 0); assert(f.fold === undefined && f.wings === 0) }
 console.log('folding ok')
+// Let go within five degrees of level, every plane flat out levels off and then keeps its height by itself; let go further off it stays as it was left
+{ const { levelling } = await import('./src/flight.js'), was = levelling.on; levelling.on = false
+  const go = (ride, deg, secs = 40) => { const f = new Flight(JETS[ride]); f.reset(new Vector3(0, 3000, 0), 0); f.throttle = 1; f.q.setFromAxisAngle(new Vector3(1, 0, 0), deg * Math.PI / 180); f.vel.set(0, 0, -160).applyQuaternion(f.q); let y; for (let i = 0; i < secs * 60; i++) { f.step({ pitch: 0, roll: 0, yaw: 0, throttle: 0 }); if (i === (secs - 10) * 60) y = f.pos.y } return Math.abs(f.pos.y - y) / 10 }
+  for (const k in JETS) { const s = JETS[k]; if (s.heli || s.rocket || s.ship || s.foot || s.any) continue; for (const deg of [-4, 4]) { const r = go(k, deg); assert(r < 2, `ride ${k} let go at ${deg} degrees keeps its height: ${r}`) } }
+  assert(go(0, 12, 20) > 15, 'let go in a climb it goes on climbing'); levelling.on = was }

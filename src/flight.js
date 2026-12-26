@@ -70,8 +70,8 @@ export const JETS = {
   26: { stand: 1.6, thrust: 1, roll: .8, pitch: 1.05, slow: .78, prop: true, nose: true, power: 2, tip: [6.1, .36, -.4] }, // P-38
   27: { stand: 1.25, thrust: .95, roll: 1.5, slow: .85, dry: true, nose: true, tip: [4.75, .22, .4] }, // Vampire
   28: { stand: 1.3, thrust: 1, roll: .85, pitch: 1.2, slow: .85, dry: true, glide: .75, stealth: true, whip: 92, spin: 2.2, tip: [6.2, .2, 2.2] }, // Ho 229
-  // hop: four legs, see spring() and squat(). swim: goes under a sea that is not lava. warm: takes in heat over lava, see knacks.js
-  29: { stand: 3.5, thrust: 2.4, roll: 1, pitch: 1, slick: .3, hyper: 420, orbit: true, hop: true, fixed: true, nimble: .9, cruise: 220, tip: [1.8, .2, 1] }, // Cricket
+  // hop: four legs, see spring() and squat(). They take any fall, and stand on water too. swim: goes under a sea that is not lava. warm: takes in heat over lava, see knacks.js
+  29: { stand: 3.5, thrust: 2.4, roll: 1, pitch: 1, slick: .3, hyper: 420, orbit: true, hop: true, float: true, fixed: true, nimble: .9, cruise: 220, tip: [1.8, .2, 1] }, // Cricket
   30: { stand: 1.6, thrust: 2.2, roll: 1.2, pitch: 1.1, slick: .2, hyper: 620, orbit: true, swim: true, nimble: .9, cruise: 260, tip: [5.2, -.7, 3.2] }, // Lantern
   31: { stand: 2, thrust: 2.5, roll: .9, pitch: .95, slick: .2, hyper: 700, orbit: true, warm: true, nimble: .8, cruise: 280, tip: [5, -.1, 2.6] }, // Salamander
   // any: flies in air as it does in space, any way up and any way round, and can stop dead
@@ -95,7 +95,7 @@ export class Flight {
   mount = this // guns and missiles fire along the airframe
   constructor(spec) { this.spec = { thrust: 1, roll: 1, pitch: 1, slow: 1, stand: 1.6, wide: 1.5, len: 1.4, ...spec }; this.reset(new Vector3(0, 230, 1000), 0) }
   reset(pos, heading) {
-    this.poise = null; this.leap = this.falls = this.sunk = this.push = this.belly = false; this.pulling = 1; this.charge = this.crouch = this.burst = 0
+    this.poise = this.hold = null; this.leap = this.falls = this.fall = this.sunk = this.push = this.belly = false; this.pulling = 1; this.charge = this.crouch = this.burst = 0
     this.pos.copy(pos); this.burn = 0 // how far the long burn is up, see burn.js
     this.q.setFromAxisAngle(axis.set(0, 1, 0), -heading)
     this.vel.set(0, 0, -140 * this.spec.slow).applyQuaternion(this.q)
@@ -183,7 +183,7 @@ export class Flight {
   }
   // pitch +1 = nose up, roll +1 = right, yaw +1 = right. load: with no pitch, how many g to pull along the jet's own up
   step({ pitch, roll, yaw, throttle, load: want, steer }) {
-    const { poise: before } = this; this.poise = null
+    const { poise: before, hold: kept } = this; this.poise = this.hold = null
     if (this.spec.hop && !this.leap && this.throttle < .05 && throttle <= 0 && !(this.away > 0) && (this.pos.y < EDGE || aloft(this.pos.y) && this.pos.y < MOON + 3500)) this.leap = this.falls = true // no wings: with the engine shut there is nothing to hold it up
     if (this.leap) return this.spring({ roll, yaw, throttle, steer }); this.crouch *= .9
     if (this.hovering) return this.float({ pitch, roll, yaw, throttle })
@@ -225,8 +225,21 @@ export class Flight {
     if (this.spun > 0) { this.spun = this.real && pitch > .5 ? Math.max(this.spun - DT, .25) : this.spun - DT; lift *= .3 } // and goes on for as long as the stick is held back
     this.stalled = (a < V_STALL || x > 1.15) && nozzles < .5
     const { steady } = this.spec, auth = clamp(a / (95 - 25 * vector), 0.2, 1), handsOff = !pitch && !roll && !yaw, left = this.poise = !levelling.on && !steady && handsOff && want === undefined && !(this.away > 0 || this.barrel > 0) ? before ?? { nose: f.y, bank: this.bank } : null // left: how it was when the stick was let go
+    // Hands off and level it keeps its height: whatever lifts or sinks it all the same is trimmed out, and it goes back to where it was
+    const slope = this.vel.y / v, keep = this.hold = handsOff && want === undefined && !(this.away > 0 || this.barrel > 0 || this.wheels || glide < 1 && a < 88) ? kept ?? { trim: 0 } : null
+    if (keep) keep.flat ||= !!left && Math.abs(f.y) < NEAR // the nose decides: the flight path trails behind it, and may still be climbing
+    const flat = !left || Math.abs(slope) <= NEAR * .8 || keep?.flat && u.y > .3
+    let aim = 0, trim = 0, firm = left && !steady ? Math.max(10, v / 12) : 4 // firm: how hard it is held to its path
+    if (keep && flat && u.y > .3) {
+      if (keep.y === undefined && Math.abs(slope) < .01) keep.y = this.pos.y
+      if (keep.near ||= Math.abs(slope) < NEAR) {
+        if (!steady) firm = Math.max(10, v / 12); const quick = firm * W / v // how fast the path answers. Asking for more would make it swing
+        if (keep.y !== undefined) aim = clamp((keep.y - this.pos.y) / v * Math.min(.5, quick * .25), -.04, .04)
+        trim = keep.trim = clamp(keep.trim + (aim - slope) * firm * quick * .06 * DT, -.6, .6)
+      }
+    }
 
-    const path = (lift - W * u.y) / (this.kick > 0 ? Math.max(v, 95) : v) // how fast the flight path itself is pitching
+    const path = (lift - W * u.y + (keep && flat ? power * burn(this) ** 1.4 * Math.sin(aoa) : 0)) / (this.kick > 0 ? Math.max(v, 95) : v) // how fast the flight path itself is pitching. Held level, the push of the engine off that path counts as well: on the fastest it is more than their weight
     let pr
     if (pitch && !steady) {
       pr = pitch * (pitch > 0 || push > 1 ? 1.5 + edge * .7 : 1.1) * auth * this.spec.pitch
@@ -234,11 +247,11 @@ export class Flight {
     } else {
       // Hold altitude through a bank, then ease the flight path level.
       let n = u.y > 0.3 ? 1 / u.y : u.y
-      if (steady) n = clamp(1 + (n - 1) * .4 + clamp(((this.away > 0 ? .22 : pitch ? pitch * CLIMB : glide < 1 ? -.07 * ease((88 - a) / 18) : 0) - this.vel.y / v) * 4, -1.5, 3), -.5, steady) // the side of the hull holds up part of it in a bank
+      if (steady) n = clamp(1 + (n - 1) * .4 + clamp(((this.away > 0 ? .22 : pitch ? pitch * CLIMB : glide < 1 ? -.07 * ease((88 - a) / 18) : aim) - slope) * firm + trim, -1.5, 3), -.5, steady) // the side of the hull holds up part of it in a bank
       else if (want !== undefined) n = want
-      else if (handsOff && u.y > -0.4) n += clamp(((this.away > 0 ? .22 : 0) - this.vel.y / v) * (left ? Math.max(10, v / 12) : 4), -1.5, 3) // climbs out by itself after a takeoff
+      else if (handsOff && u.y > -0.4) n += clamp(((this.away > 0 ? .22 : aim) - slope) * firm + trim, -1.5, 3) // climbs out by itself after a takeoff
       pr = path + 4 * (clamp((n - (nimble && want === undefined ? .26 : 0)) * W / k * A_STALL - A0, want === undefined ? -0.1 : -.17 * push, 0.24) - aoa)
-      if (!levelling.on && !steady && want === undefined && !(this.away > 0) && Math.abs(this.vel.y / v) > NEAR * .8) pr = u.y > .3 ? W * ((1 - f.y * f.y) / u.y - u.y) / v + (left ? (left.nose - f.y) * 1.5 : 0) : 0 // the nose stays where it was put, through a turn as well
+      if (!levelling.on && !steady && want === undefined && !(this.away > 0) && !flat) pr = u.y > .3 ? W * ((1 - f.y * f.y) / u.y - u.y) / v + (left ? (left.nose - f.y) * 1.5 : 0) : 0 // the nose stays where it was put, through a turn as well
     }
     if (a < V_STALL && !this.kick) pr -= (1 - a / V_STALL) * 2.5
     if (nozzles) pr += ((pitch > .1 ? pitch * 2.7 * ease((2.8 - round) / .4) : pitch < -.1 ? pitch * 2 : ease((this.throttle - .2) / .3) * 1.1 - 1.1) - pr) * nozzles
@@ -313,14 +326,16 @@ export class Flight {
   // Four long legs. Thrown by them it only falls, upright, until the throttle opens
   spring({ roll, yaw, throttle, steer }) {
     this.power(throttle); this.crouch *= .9; this.space = this.pos.y > EDGE; f.set(0, 0, -1).applyQuaternion(this.q); const a = Math.atan2(f.x, -f.z) + clamp((steer?.x ?? roll) + yaw, -1, 1) * 1.3 * DT
-    this.vel.y -= G * Math.max(aloft(this.pos.y) ? world.card?.g ?? 1 / 6 : 1, this.falls ? .5 : 0) * DT; if (this.falls) { const k = Math.exp(-.7 * DT); this.vel.x *= k; this.vel.z *= k; if (this.vel.y < -110) this.vel.y += (-110 - this.vel.y) * Math.min(1, 3 * DT) } // as fast as the legs can still catch
+    this.vel.y -= G * Math.max(aloft(this.pos.y) ? world.card?.g ?? 1 / 6 : 1, this.falls ? .5 : 0) * DT; if (this.falls) { const k = Math.exp(-.7 * DT); this.vel.x *= k; this.vel.z *= k }
     this.pos.addScaledVector(this.vel, DT); this.q.slerp(iq.setFromEuler(angles.set(clamp(this.vel.y / 160, -.25, .3), -a, 0, 'YXZ')), 1 - Math.exp(-5 * DT)); this.flat.copy(this.q)
     Object.assign(this, { speed: this.vel.length(), g: 0, aoa: 0, bank: 0, stalled: false, pr: 0, rr: 0, yr: 0, retro: 0, sink: 0, edge: 0, armed: 0, flip: 0, loose: 0, shut: false }); if (this.throttle > .12) { this.leap = this.falls = false; this.kick = .9; this.away = 1.5 }
   }
   light(ground) { // the legs find their own footing, so any slope will do
-    const { pos, vel } = this, y = ground(pos.x, pos.z), up = pos.y - this.spec.stand - y; if (y < 1 && !aloft(pos.y)) { this.wheels = false; this.gear = 0; return false }
+    const { pos, vel } = this, bed = ground(pos.x, pos.z), low = !aloft(pos.y), y = low ? Math.max(bed, 0) : bed, up = pos.y - this.spec.stand - y, flat = Math.hypot(vel.x, vel.z); this.wet = low && bed < 0
+    if (low && !bed) { this.fall = this.wheels = false; this.gear = 0; return false } // exactly 0: in a tunnel
+    this.fall = this.leap ? this.fall || vel.y < 0 : -vel.y > flat // more down than along is a fall, engine or not
     this.wheels = up < 90 && (this.leap || this.speed < 140 || this.throttle < .25) && !(this.away > 0); this.gear = clamp(this.gear + (this.wheels ? 2 : -2) * DT, 0, 1); if (up < 25 && vel.y < -12 && !this.leap) vel.y += 60 * DT
-    if (up > 0 || !this.wheels && !this.leap || vel.y < -130 || !this.leap && Math.hypot(vel.x, vel.z) > 90) return false
+    if (up > 0 || !this.fall && !this.leap && (!this.wheels || flat > 90)) return false; this.hit = -vel.y
     f.set(0, 0, -1).applyQuaternion(this.q); const hit = clamp(-vel.y / 40, .3, 1); this.settle(Math.atan2(f.x, -f.z)); pos.y = y + this.spec.stand; this.leap = this.falls = false; this.crouch = hit; return true
   }
   squat({ roll, yaw, throttle }, ground) { // push: crouching for a leap. Let go and it jumps, further the longer it was held
@@ -329,7 +344,7 @@ export class Flight {
     pos.y = ground(pos.x, pos.z) + spec.stand; vel.set(0, 0, 0); Object.assign(this, { speed: 0, g: 1, aoa: 0, bank: 0, stalled: false, pr: 0, rr: 0, yr: 0 })
     if (this.push) { this.charge = Math.min(1, this.charge + DT / 1.3); this.crouch += (this.charge - this.crouch) * .2; return }
     const go = this.throttle > .4, k = this.charge; this.charge = 0; if (!go && k < .08) { this.crouch *= .9; return }
-    const v = go ? 24 : (14 + 60 * k) * (aloft(pos.y) ? 1 : 1.3); Object.assign(this, { landed: false, leap: !go, sprung: true, crouch: 0, away: go ? 3 : 0, kick: go ? .9 : 0 }); vel.set(sin * .62, .78, -cos * .62).multiplyScalar(v); pos.y += .4; this.speed = v; if (go) this.q.setFromEuler(angles.set(.8, -a, 0, 'YXZ'))
+    const v = go ? 24 : (14 + 60 * k) * (aloft(pos.y) ? 1 : 1.3); Object.assign(this, { landed: false, fall: false, leap: !go, sprung: true, crouch: 0, away: go ? 3 : 0, kick: go ? .9 : 0 }); vel.set(sin * .62, .78, -cos * .62).multiplyScalar(v); pos.y += .4; this.speed = v; if (go) this.q.setFromEuler(angles.set(.8, -a, 0, 'YXZ'))
   }
   slide(roll, ground) { // without wheels: it goes where it was going until it stops. swing: a wing is off, so it comes round
     const { pos, vel } = this; this.throttle = 0; this.v = Math.max(0, this.v - 24 * DT); const a = this.heading += (roll * .15 + (this.swing ?? 0) * .7) * Math.min(1, this.v / 40) * DT, w = this.v > 0 ? Math.atan2(vel.x, -vel.z) + (roll * .1) * DT : a, sin = Math.sin(a), cos = Math.cos(a)
@@ -340,9 +355,9 @@ export class Flight {
   // Rolling on the wheels: throttle up to go, right down to brake, pull back to lift off
   taxi({ pitch, roll, yaw, throttle }, bare) {
     if (this.belly) return this.slide(roll, bare)
-    if (this.spec.hop) return this.squat({ roll, yaw, throttle }, bare)
     if (this.spec.float) this.wet = bare(this.pos.x, this.pos.z) < 0
     const ground = this.spec.float ? (x, z) => Math.max(bare(x, z), 0) : bare
+    if (this.spec.hop) return this.squat({ roll, yaw, throttle }, ground)
     const { pos, vel, spec } = this, { slow } = spec; this.fan = Math.max(0, this.fan - DT); this.power(throttle)
     const a = this.heading += clamp(roll + yaw, -1, 1) * Math.min(Math.abs(this.v) / 9, .9 / (1 + Math.abs(this.v) / 40)) * DT // the nose wheel only steers while it rolls
     const sin = Math.sin(a), cos = Math.cos(a)
